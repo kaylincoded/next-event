@@ -566,6 +566,89 @@ function parseIcs(raw, options) {
   return result
 }
 
+// --- JSON state document parsing (~/.local/state/omarchy/calendar-events.json)
+
+function parseIsoDate(val) {
+  if (!val) return null
+  if (val instanceof Date) return isNaN(val.getTime()) ? null : { date: val, allDay: false }
+  if (typeof val === "number") return { date: new Date(val), allDay: false }
+  var s = String(val).trim()
+  if (!s) return null
+  var dateOnly = /^(\d{4})-(\d{2})-(\d{2})$/.exec(s)
+  if (dateOnly) {
+    var y = parseInt(dateOnly[1], 10)
+    var mo = parseInt(dateOnly[2], 10) - 1
+    var d = parseInt(dateOnly[3], 10)
+    return { date: new Date(y, mo, d), allDay: true }
+  }
+  var parsed = new Date(s)
+  if (isNaN(parsed.getTime())) return null
+  return { date: parsed, allDay: false }
+}
+
+function parseJsonEvents(raw, options) {
+  options = options || {}
+  var doc = null
+  if (typeof raw === "string") {
+    try {
+      doc = JSON.parse(raw)
+    } catch (e) {
+      return []
+    }
+  } else if (raw && typeof raw === "object") {
+    doc = raw
+  }
+  if (!doc) return []
+
+  var rawList = []
+  if (Array.isArray(doc)) {
+    rawList = doc
+  } else if (Array.isArray(doc.events)) {
+    rawList = doc.events
+  } else {
+    return []
+  }
+
+  var result = []
+  for (var i = 0; i < rawList.length; i++) {
+    var item = rawList[i]
+    if (!item) continue
+    if (item.responseStatus === "declined") continue
+
+    var startParsed = parseIsoDate(item.start)
+    if (!startParsed) continue
+    var startDate = startParsed.date
+
+    var endParsed = parseIsoDate(item.end)
+    var endDate = endParsed ? endParsed.date : null
+
+    var allDay = item.allDay === true || startParsed.allDay === true
+    if (!endDate || endDate.getTime() <= startDate.getTime()) {
+      endDate = new Date(startDate.getTime() + (allDay ? 86400000 : 3600000))
+    }
+
+    var meetUrl = item.meetingUrl || item.meetUrl || null
+    if (!meetUrl) {
+      meetUrl = findMeetUrl((item.location || "") + " " + (item.description || ""))
+    }
+
+    result.push({
+      uid: item.id || item.uid || ("json-event-" + i),
+      title: item.title || item.summary || "(Untitled)",
+      start: startDate,
+      end: endDate,
+      allDay: allDay,
+      meetUrl: meetUrl || null,
+      location: item.location || "",
+      description: item.description || "",
+      calendarName: item.calendarName || "",
+      calendarColor: item.color || null,
+      eventUrl: item.eventUrl || null
+    })
+  }
+  return result
+}
+
 // --- selection + labels ----------------------------------------------------
 
 function isSameDay(a, b) {
@@ -778,8 +861,9 @@ function upcomingToday(events, now) {
 }
 
 // Google Calendar link for an event.
-// Always opens the main calendar view at `/r` (e.g. `https://calendar.google.com/calendar/u/1/r`).
+// Uses direct event link if provided by sync, otherwise opens calendar view.
 function eventCalendarUrl(ev, base) {
+  if (ev && ev.eventUrl) return ev.eventUrl
   var b = String(base || "https://calendar.google.com/calendar").trim().replace(/\/+$/, "")
   if (/\/r$/.test(b)) return b
   return b + "/r"
@@ -802,6 +886,8 @@ if (typeof module !== "undefined" && module.exports) {
     parseRfcDate: parseRfcDate,
     parseRRule: parseRRule,
     parseIcs: parseIcs,
+    parseIsoDate: parseIsoDate,
+    parseJsonEvents: parseJsonEvents,
     formatLabel: formatLabel,
     formatDuration: formatDuration,
     formatUpdated: formatUpdated,
